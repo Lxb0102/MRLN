@@ -1,93 +1,78 @@
-"""
-Memory Bank for Contrastive Learning
-Stores and retrieves negative samples for contrastive alignment
-"""
+"""FIFO of detached CCS embeddings, exact set signatures and local visit IDs."""
 import torch
-import torch.nn.functional as F
+from torch.nn import functional as F
+
+from config import MEMORY_BANK_SIZE, CANDIDATE_POOL, EMB_DIM, NUM_NEGATIVES
 
 
 class MemoryBank:
-    """Memory bank for storing patient representations for contrastive learning"""
-    
-    def __init__(self, size, dim, device):
+    def __init__(self, ccs_sizes, device, size=MEMORY_BANK_SIZE, dim=2 * EMB_DIM):
         self.size = size
         self.ptr = 0
-        self.device = device
-        # Initialize memory bank with random normalized vectors
-        self.bank = torch.randn(size, dim, device=device)
-        self.bank = F.normalize(self.bank, dim=1)
-    
-    @torch.no_grad()
-    def update(self, reps):
-        """
-        Update memory bank with new representations
-        
-        Args:
-            reps: tensor [B, dim]
-        """
-        reps = F.normalize(reps, dim=1)
-        B = reps.size(0)
-        if B > self.size:
-            reps = reps[:self.size]
-        
-        if self.ptr + B > self.size:
-            overflow = (self.ptr + B) - self.size
-            self.bank[self.ptr:] = reps[:B - overflow]
-            self.bank[:overflow] = reps[B - overflow:]
-            self.ptr = overflow
-        else:
-            self.bank[self.ptr:self.ptr + B] = reps
-            self.ptr = (self.ptr + B) % self.size
-    
-    def get_negatives(self, num_neg=64):
-        """
-        Sample random negatives from memory bank
-        
-        Args:
-            num_neg: Number of negatives to sample
-        
-        Returns:
-            tensor [num_neg, dim]
-        """
-        if num_neg > self.size:
-            num_neg = self.size
-        idx = torch.randint(0, self.size, (num_neg,), device=self.device)
-        return self.bank[idx]
-    
-    def sample(self, num_neg=64):
-        """Alias for get_negatives"""
-        return self.get_negatives(num_neg=num_neg)
-    
-    def get_hard_negatives(self, query, num_neg=5, candidate_pool=50):
-        """
-        Get hard negatives (most similar) from memory bank
-        
-        Args:
-            query: [B, D]
-            num_neg: Number of negatives per query
-            candidate_pool: Number of candidates to sample before selecting
-        
-        Returns:
-            [B, num_neg, D]
-        """
-        B, D = query.size()
-        
-        # Sample candidates
-        idx = torch.randint(0, self.size, (candidate_pool,), device=self.device)
-        candidates = self.bank[idx]  # [candidate_pool, D]
-        
-        # Normalize
-        query_norm = F.normalize(query, dim=1)
-        candidates_norm = F.normalize(candidates, dim=1)
-        
-        # Compute similarity [B, candidate_pool]
-        sim = torch.matmul(query_norm, candidates_norm.T)
-        
-        # Select top-k most similar (hard negatives)
-        topk_idx = torch.topk(sim, k=num_neg, dim=1).indices  # [B, num_neg]
-        
-        # Get corresponding vectors
-        hard_negatives = candidates_norm[topk_idx]  # [B, num_neg, D]
-        
-        return hard_negatives
+        self.widths = ccs_sizes
+        self.vectors = torch.zeros(size, dim, device=device)
+        self.signatures = torch.zeros(size, sum(ccs_sizes) - 2, dtype=torch.bool, device=device)
+        self.ids = torch.full((size, 2), -1, dtype=torch.long, device=device)
+        self.valid = torch.zeros(size, dtype=torch.bool, device=device)
 
+    def signature(self, codes):
+        parts = []
+        for tokens, width in zip(codes[2:], self.widths):
+            bits = torch.zeros(len(tokens), width, dtype=torch.bool, device=tokens.device)
+            bits.scatter_(1, tokens, True)
+            parts.append(bits[:, 1:])  # remove padding, keep the two namespaces distinct
+        return torch.cat(parts, dim=1)
+
+    @torch.no_grad()
+    def update(self, reps, signatures, ids):
+        n = len(reps)
+        first = max(n - self.size, 0)
+        slots = (self.ptr + torch.arange(first, n, device=reps.device)) % self.size
+        values = reps[first:]
+        self.vectors[slots] = F.normalize(values, dim=1)
+        self.signatures[slots] = signatures[first:]
+        self.ids[slots] = ids[first:]
+        self.valid[slots] = (torch.isfinite(values).all(1) & values.ne(0).any(1)
+                             & ids[first:].ge(0).all(1))
+        self.ptr = (self.ptr + n) % self.size
+
+    @torch.no_grad()
+    def select(self, query, signatures, ids, k=NUM_NEGATIVES, counts=None, generator=None):
+        if not 1 <= k <= CANDIDATE_POOL:
+            raise ValueError("K must fit in the candidate pool")
+        slots = self.valid.nonzero(as_tuple=True)[0]
+        if not len(slots):
+            return self.vectors.new_empty(len(query), 0, self.vectors.size(1)), signatures[:, :0]
+
+        def draw(pool):
+            return pool[torch.randint(len(pool), (CANDIDATE_POOL,), device=query.device,
+                                      generator=generator)]
+
+        # One shared draw per patient. A match requires both sets to be identical.
+        candidates = draw(slots)
+        same = (signatures[:, None] == self.signatures[candidates]).all(-1)
+        q = F.normalize(query, dim=1)
+        sim = (q @ self.vectors[candidates].T).masked_fill(same, -torch.inf)
+        top = sim.topk(k, dim=1).indices
+        chosen = candidates[top]
+        valid = ~same.gather(1, top)
+        for i in (~valid.all(1)).nonzero(as_tuple=True)[0].tolist():
+            eligible = slots[(self.signatures[slots] != signatures[i]).any(-1)]
+            if not len(eligible):
+                continue
+            missing = ~valid[i]
+            extra = draw(eligible)
+            scores = self.vectors[extra] @ q[i]
+            chosen[i, missing] = extra[scores.topk(int(missing.sum())).indices]
+            valid[i] = True
+
+        if counts is not None:
+            def other_visit(pairs):
+                return (ids[:, :1] == pairs[..., 0]) & (ids[:, 1:] != pairs[..., 1])
+            counts["candidates"] += same.numel()
+            counts["ccs_matches"] += int(same.sum())
+            counts["empty_matches"] += int((same & ~signatures.any(1, keepdim=True)).sum())
+            counts["same_patient_before"] += int(other_visit(self.ids[candidates]).sum())
+            counts["topk"] += int(valid.sum())
+            counts["same_patient_after"] += int((other_visit(self.ids[chosen]) & valid).sum())
+        return self.vectors[chosen].masked_fill(~valid.unsqueeze(-1), 0), valid
