@@ -1,23 +1,98 @@
 # MRLN
 
-**From Sparse Evidence to Shared Semantics: Robust Medication Recommendation via Multi-Granularity Representation Learning**
+This repository contains the code for our paper **From Sparse Evidence to Shared Semantics: Robust Medication Recommendation via Multi-Granularity Representation Learning**.
 
-MRLN predicts a set of medications for each visit. Each code has a fine ICD view and, where mapped, a clinical-category view. Shared encoders and a visit-level contrastive objective align the two views. A signed gate controls the contribution of previously prescribed medications.
+## Model Overview
 
-## Quick start
+At visit *t*, MRLN recommends medications using the patient's current diagnoses and procedures together with previous visits. The model consists of three main components.
 
-Use Python 3.11 in a clean environment and run commands from this directory. The main model uses PyTorch. External baselines have their own dependencies.
+1. **Multi-granularity Input Representation** encodes diagnosis and procedure codes at the ICD and clinical-category levels to obtain two visit representations, *N*<sub>d</sub><sup>t</sup> and *N*<sub>s</sub><sup>t</sup>.
+2. **Contrastive Alignment** brings the ICD and clinical-category representations of the same visit closer together.
+3. **Drug Representation** combines medication scores for the current visit with previously prescribed medications. Matching Enhancement (ME) determines how much each historical prescription contributes to the final prediction *M̂*<sup>t</sup>.
+
+## Prerequisites
+
+Use Python 3.11 and PyTorch 2.2 or later. Install the dependencies listed in [requirements.txt](requirements.txt) from the project root.
 
 ```bash
 python -m pip install -r requirements.txt
-python -m unittest discover -s tests -v
 ```
 
-The tests use synthetic visits and require no clinical data or external model repositories.
+## Data Source
 
-For clinical experiments, use the four prepared directories under `datas/` if present, or follow the [preprocessing guide](preprocess/README.md). Obtain authorized access through [MIMIC-III v1.4](https://physionet.org/content/mimiciii/1.4/) and [MIMIC-IV v2.2](https://physionet.org/content/mimiciv/2.2/). Keep patient-level records, derived indices and trained models within the authorized environment. Load only trusted local data and checkpoints.
+| Dataset | Source |
+| --- | --- |
+| MIMIC-III | [MIMIC-III Clinical Database v1.4](https://physionet.org/content/mimiciii/1.4/) |
+| MIMIC-IV | [MIMIC-IV v2.2](https://physionet.org/content/mimiciv/2.2/) |
 
-## Train and evaluate
+Both datasets require authorized access through PhysioNet. Keep patient-level records and derived data in the authorized environment.
+
+We use [Clinical Classifications Software (CCS)](https://hcup-us.ahrq.gov/toolssoftware/ccs/ccs.jsp) to group ICD-9-CM codes. For MIMIC-IV, the preprocessing script retains both ICD-9 and ICD-10 codes and uses [Clinical Classifications Software Refined (CCSR)](https://hcup-us.ahrq.gov/toolssoftware/ccsr/ccs_refined.jsp) to supplement unmatched ICD-10 codes.
+
+### Statistics of the Datasets
+
+The table summarizes the four processed datasets used by this release.
+
+| Items | MIMIC-III | MIMIC-III-Rare | MIMIC-IV | MIMIC-IV-Rare |
+| --- | ---: | ---: | ---: | ---: |
+| Patients | 6,350 | 1,587 | 8,533 | 2,133 |
+| Clinical events | 15,032 | 3,500 | 19,251 | 4,443 |
+| ICD diagnoses | 1,958 | 1,907 | 1,892 | 1,883 |
+| CCS/CCSR diagnoses | 242 | 241 | 420 | 419 |
+| ICD procedures | 1,430 | 1,202 | 1,319 | 1,231 |
+| CCS/CCSR procedures | 205 | 197 | 356 | 348 |
+| Medications | 131 | 129 | 130 | 126 |
+
+## Project Structure
+
+```text
+MRLN-main/
+├── models/
+│   ├── multi_granularity_encoder.py   # ICD and clinical-category encoders
+│   ├── contrastive_alignment.py       # Cross-granularity contrastive loss
+│   ├── drug_decoder.py                # Medication prediction and historical reuse
+│   └── mrl_net.py                     # MRLN
+├── utils/
+│   ├── data_loader.py                 # Patient records and data splits
+│   ├── memory_bank.py                 # Hard negative sampling
+│   ├── losses.py                      # Focal loss
+│   ├── metrics.py                     # Evaluation metrics
+│   ├── evaluation.py                  # Shared evaluation procedure
+│   └── rarity.py                      # Full-trained to Rare-test selection
+├── preprocess/                        # Data preparation
+├── Baselines/                         # Baseline evaluation adapters
+├── datas/                             # Locally prepared datasets
+├── tests/                             # Tests with synthetic visits
+├── config.py                          # Model and training parameters
+├── train_mrln.py                      # MRLN training and evaluation
+└── evaluate_baseline.py               # Baseline evaluation
+```
+
+## Datasets
+
+Place each processed dataset in its own directory under `datas/`. Use the directory names `mimic-iii`, `mimic-iii-rare`, `mimic-iv` and `mimic-iv-rare`.
+
+| File | Contents |
+| --- | --- |
+| `records_final.pkl` | Patient visits with diagnosis, procedure and medication indices |
+| `voc_final.pkl` | Diagnosis, procedure and medication vocabularies |
+| `diag_proc_ccs.pkl` | Mappings from ICD codes to clinical categories |
+| `ddi_A_final.pkl` | Drug–drug interaction matrix in medication vocabulary order |
+
+To build the Full and Rare datasets from raw files, follow the [preprocessing guide](preprocess/README.md) and run [prepare.py](preprocess/prepare.py).
+
+```bash
+python preprocess/prepare.py --dataset mimic-iii --raw raw/mimic-iii --resources raw/maps
+python preprocess/prepare.py --dataset mimic-iv --raw raw/mimic-iv --resources raw/maps
+```
+
+For each Rare dataset, we calculate the average inverse document frequency (IDF) of diagnosis and procedure codes for each patient in the eligible cohort. We select the highest-scoring quarter before splitting patients into training, validation and test sets.
+
+## Usage
+
+### Training
+
+Run [train_mrln.py](train_mrln.py) with the desired dataset. Each command trains and evaluates one model.
 
 ```bash
 python train_mrln.py --dataset mimic-iii
@@ -26,52 +101,76 @@ python train_mrln.py --dataset mimic-iii-rare
 python train_mrln.py --dataset mimic-iv-rare
 ```
 
-The default run uses CUDA when available. Pass `--device cpu` to select CPU. Use `--data-dir` to select a different processed directory and `--out` for a separate run. Defaults are relative to the repository. Each run writes `validation.csv`, `best.pt` and `test/MRLN.csv` under `outputs/<dataset>/<cohort digest>/`. Use a separate output directory for a new seed. The checkpoint contains its cohort digest and selected epoch.
+We split patients in a 4:1:1 ratio for training, validation and testing. In the stored patient order, the first two thirds form the training set, the next slice forms the test set and the remaining patients form the validation set. All visits of a patient stay together.
 
-| Evaluation | Fit population | Test population |
-| --- | --- | --- |
-| Full | Full-Train | Full-Test |
-| Rare | Train of the independently selected rare cohort | Test of that same cohort |
-| Full-trained to Rare-test | Existing Full checkpoint | Selected subset of Full-Test |
+The script selects the checkpoint with the highest validation PRAUC, using Jaccard to break ties. It then evaluates that checkpoint on the test set. The default output directory is `outputs/<dataset>/<cohort digest>/`, which contains `validation.csv`, `best.pt` and `test/MRLN.csv`.
 
-The ordered patient slices are Train, Test, Validation. The first two thirds form Train. The first half of the remainder forms Test. Validation uses the rest. All visits of a patient remain together. The validation selection criterion is highest PRAUC with Jaccard as the tie breaker. Test is evaluated after restoring the selected checkpoint.
+### Configuration
 
-In the independent Rare setting, preprocessing uses patient-level document frequencies from the eligible cohort, selects the highest-scoring quarter and then splits the selected patients. IDF is used only to form cohorts.
+Edit [config.py](config.py) to change the default parameters.
 
-### Frozen evaluation
+| Parameter | Value |
+| --- | --- |
+| Embedding dimension | 64 |
+| Transformer layers / attention heads | 1 / 2 |
+| Optimizer / learning rate | Adam / 0.0001 |
+| Epochs / patients per batch | 50 / 1 |
+| Focal loss α and γ | 0.5 and 0.5 |
+| Contrastive loss weight λ | 0.05 |
+| Temperature τ | 0.07 |
+| Memory bank size / candidate pool / hard negatives | 512 / 32 / 4 |
+| Prediction threshold | 0.5 |
+| Random seed | 1203 |
+
+Use `--device cpu` to run on CPU, `--data-dir` to specify a processed dataset and `--out` to choose an output directory.
+
+### Evaluation
+
+To evaluate an existing model, use the selected checkpoint for the dataset or specify a compatible file with `--checkpoint`.
 
 ```bash
 python train_mrln.py --dataset mimic-iii-rare --mode evaluate
+python train_mrln.py --dataset mimic-iv-rare --mode evaluate
+```
+
+We report Jaccard, PRAUC, F1, DDI rate and the average number of recommended medications. The evaluator includes medications with probabilities of at least 0.5. Use the [baseline evaluation script](evaluate_baseline.py) to score baseline predictions on the same patients.
+
+### Full-trained to Rare-test
+
+Use the Full checkpoint and its original vocabulary. Only Full-Train patients contribute to the IDF values and the 75th-percentile cutoff. Apply both to Full-Test and evaluate the selected patients without retraining.
+
+```bash
 python train_mrln.py --dataset mimic-iii --mode evaluate --full-to-rare
 python train_mrln.py --dataset mimic-iv --mode evaluate --full-to-rare
-python train_mrln.py --dataset mimic-iv-rare --mode frequency
+```
+
+The script saves the selected patient indices, IDF values, patient scores and cutoff under `selection/`.
+
+### Additional Evaluation
+
+Use `frequency` to replay memory-bank sampling for 50 passes with frozen weights. Use `permutation` to evaluate five within-visit code permutations while preserving visit order.
+
+```bash
+python train_mrln.py --dataset mimic-iii-rare --mode frequency
 python train_mrln.py --dataset mimic-iii-rare --mode permutation
 ```
 
-These modes use the selected checkpoint from the corresponding run. To use `--checkpoint`, supply weights trained with the same masked attention encoder, vocabulary and clinical-category mappings.
+To check the installation with synthetic visits, run the tests from the project root.
 
-* **Full-trained to Rare-test.** Fit diagnosis and procedure IDF separately on Full-Train as `ln(N_train / patient_df)`. Average over observed code occurrences, skipping unseen codes and assigning zero if none were seen. Keep Full-Test patients at or above the 75th percentile of Full-Train scores. The selection step saves indices, IDF, scores and cutoff in `selection/` and preserves the Full vocabulary, patient order and weights.
-* **Frequency.** Replay 50 passes over Train with frozen weights and a persistent memory bank. The CSV reports valid candidate pairs before filtering and selected slots after filtering. Repeated draws count individually. Matches involving two visits with empty diagnosis and procedure sets are also reported separately. Frequencies depend on the supplied clinical-category mappings.
-* **Permutation.** Evaluate five seeded permutations of codes within visits. Keep patient order, visit order, treatment history and weights fixed. The run records each score and the sample standard deviation. This checks order invariance at inference.
-* **Signed gates.** Test CSVs count negative gates over valid previous visit and drug pairs across both branches. Gates use tanh. No display normalization affects predictions.
+```bash
+python -m unittest discover -s tests -v
+```
 
-### Model details
+## Model Architecture
 
-| Component | Implementation |
-| --- | --- |
-| Inputs | Distinct ICD and CCS embeddings, 64 dimensions, index zero reserved for padding |
-| Encoders | One two-head Transformer layer per modality, shared between fine and coarse views, no positional embeddings |
-| Masked attention | Scalar linear scores, softmax across valid tokens only, zero vector for an empty set |
-| Shared projection | Concatenate diagnosis and procedure summaries, then 128 → 512 → 512 → 128 with tanh between linear layers |
-| Alignment | Paired ICD and CCS representations of the same visit, L2 normalization, temperature 0.07 |
-| Bank | 512 detached 128-dimensional CCS vectors, circular replacement after each patient update |
-| Sampling | Draw 32 shared candidates with replacement from valid slots. Exclude exact diagnosis **and** procedure set matches before cosine Top-4. Patient identity is used only for counting. |
-| Short pools | Sample additional candidates only from eligible slots. If none exist the alignment term for that row is zero. |
-| Retrieval | Sum signed medication gates multiplied by observed prescriptions over strictly earlier visits, including all available history. First-visit history is empty. |
-| Prediction | Add direct and historical logits in each branch, sum both branches, apply one sigmoid |
-| Objective | Equations 13–14, focal loss with alpha and gamma both 0.5, combined as 0.95 × focal + 0.05 × alignment |
-| Optimization | Adam, learning rate 0.0001, one patient per step, 50 epochs, seed 1203 |
+### Multi-granularity Encoder
 
-Use a fixed probability threshold of 0.5, including equality. Report visit-averaged Jaccard, average precision (PRAUC), positive-class F1 including zero hits, mean predicted drug count, and DDI over all unordered predicted drug pairs. DDI is an evaluation metric. The training objective contains no DDI penalty.
+The ICD and clinical-category branches share Transformer encoders for diagnoses and procedures. Masked attention pooling excludes padding and aggregates valid tokens separately for each modality. The two summaries are concatenated and passed through a shared nonlinear projection (128 → 512 → 512 → 128).
 
-See [Baselines](Baselines/README.md) for checkpoint adapters and the external prediction format.
+### Contrastive Alignment
+
+Each ICD visit representation is paired with its clinical-category representation. The memory bank stores 512 normalized, 128-dimensional vectors and updates after each patient. From 32 sampled candidates, MRLN excludes visits whose diagnosis and procedure category sets both match the current visit. It then selects the four most similar remaining candidates by cosine similarity.
+
+### Drug Decoder
+
+Matching Enhancement uses a signed tanh gate to weight medications from earlier visits. At the first visit, the model relies on current diagnoses and procedures. The decoder adds the two branches' medication logits and applies a sigmoid to obtain the final probabilities.
