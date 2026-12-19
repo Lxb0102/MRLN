@@ -31,41 +31,82 @@ We use [Clinical Classifications Software (CCS)](https://hcup-us.ahrq.gov/toolss
 
 ### Statistics of the Datasets
 
-The table summarizes the four processed datasets used by this release.
+Table S1 of the paper reports the following statistics for the Full and Rare datasets.
 
 | Items | MIMIC-III | MIMIC-III-Rare | MIMIC-IV | MIMIC-IV-Rare |
 | --- | ---: | ---: | ---: | ---: |
 | Patients | 6,350 | 1,587 | 8,533 | 2,133 |
 | Clinical events | 15,032 | 3,500 | 19,251 | 4,443 |
-| ICD diagnoses | 1,958 | 1,907 | 1,892 | 1,883 |
-| CCS/CCSR diagnoses | 242 | 241 | 420 | 419 |
-| ICD procedures | 1,430 | 1,202 | 1,319 | 1,231 |
-| CCS/CCSR procedures | 205 | 197 | 356 | 348 |
-| Medications | 131 | 129 | 130 | 126 |
+| ICD Diagnoses | 1,958 | 1,907 | 1,892 | 1,883 |
+| CCS Diagnoses | 241 | 241 | 438 | 215 |
+| ICD Procedures | 1,430 | 1,202 | 1,319 | 1,231 |
+| CCS Procedures | 202 | 193 | 387 | 173 |
+| Medicines | 131 | 129 | 130 | 126 |
+| Avg / Max visits | 2.37 / 29 | 2.21 / 28 | 2.26 / 28 | 2.08 / 17 |
 
 ## Project Structure
 
 ```text
 MRLN-main/
-├── models/
-│   ├── multi_granularity_encoder.py   # ICD and clinical-category encoders
-│   ├── contrastive_alignment.py       # Cross-granularity contrastive loss
-│   ├── drug_decoder.py                # Medication prediction and historical reuse
-│   └── mrl_net.py                     # MRLN
-├── utils/
-│   ├── data_loader.py                 # Patient records and data splits
-│   ├── memory_bank.py                 # Hard negative sampling
-│   ├── losses.py                      # Focal loss
-│   ├── metrics.py                     # Evaluation metrics
-│   ├── evaluation.py                  # Shared evaluation procedure
-│   └── rarity.py                      # Full-trained to Rare-test selection
-├── preprocess/                        # Data preparation
-├── Baselines/                         # Baseline evaluation adapters
-├── datas/                             # Locally prepared datasets
-├── tests/                             # Tests with synthetic visits
-├── config.py                          # Model and training parameters
-├── train_mrln.py                      # MRLN training and evaluation
-└── evaluate_baseline.py               # Baseline evaluation
+├── Baselines/                            # Baseline evaluation adapters
+│   ├── README.md
+│   ├── __init__.py
+│   ├── _aligned.py
+│   ├── _rare_source.py
+│   ├── main_COGNet.py
+│   ├── main_CausalMed.py
+│   ├── main_GAMENet.py
+│   ├── main_LEAP.py
+│   ├── main_MRDTR.py
+│   ├── main_MoleRec.py
+│   ├── main_RAREMed.py
+│   ├── main_RETAIN.py
+│   └── main_SafeDrug.py
+├── datas/                                # Processed datasets
+│   ├── mimic-iii-rare/
+│   │   ├── ddi_A_final.pkl
+│   │   ├── diag_proc_ccs.pkl
+│   │   ├── records_final.pkl
+│   │   └── voc_final.pkl
+│   ├── mimic-iii/
+│   │   ├── ddi_A_final.pkl
+│   │   ├── diag_proc_ccs.pkl
+│   │   ├── records_final.pkl
+│   │   └── voc_final.pkl
+│   ├── mimic-iv-rare/
+│   │   ├── ddi_A_final.pkl
+│   │   ├── diag_proc_ccs.pkl
+│   │   ├── records_final.pkl
+│   │   └── voc_final.pkl
+│   └── mimic-iv/
+│       ├── ddi_A_final.pkl
+│       ├── diag_proc_ccs.pkl
+│       ├── records_final.pkl
+│       └── voc_final.pkl
+├── models/                               # MRLN model components
+│   ├── __init__.py
+│   ├── contrastive_alignment.py          # Cross-granularity contrastive loss
+│   ├── drug_decoder.py                   # Medication prediction and historical reuse
+│   ├── mrl_net.py                        # MRLN
+│   └── multi_granularity_encoder.py      # ICD and clinical-category encoders
+├── preprocess/                           # Data preparation
+│   ├── README.md
+│   └── prepare.py                        # Full and Rare cohort construction
+├── tests/                                # Tests with synthetic visits
+│   └── test_release.py
+├── utils/                                # Shared utilities
+│   ├── __init__.py
+│   ├── data_loader.py                    # Patient records and data splits
+│   ├── evaluation.py                     # Shared evaluation procedure
+│   ├── losses.py                         # Focal loss
+│   ├── memory_bank.py                    # Hard negative sampling
+│   ├── metrics.py                        # Evaluation metrics
+│   └── rarity.py                         # Full-trained to Rare-test selection
+├── README.md
+├── config.py                             # Model and training parameters
+├── evaluate_baseline.py                  # Baseline evaluation
+├── requirements.txt                      # Python dependencies
+└── train_mrln.py                         # MRLN training and evaluation
 ```
 
 ## Datasets
